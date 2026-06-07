@@ -41,6 +41,10 @@ const CFG = {
   digDrag:    1800,       // extra N of drag at full dug-in
   digMax:     0.80,       // deepest hole you can dig
 
+  // launch assist / traction control (player only, when enabled)
+  tcSlip:     1.30,       // TC starts easing the throttle past this much slip
+  tcGain:     0.55,       // how hard TC eases off
+
   pxPerM:     26,         // world -> screen scale
 };
 
@@ -78,6 +82,8 @@ function makeTruck(name, color) {
     gear: 0,
     pedal: 0,      // 0..1 actual pedal position
     throttleInput: false,
+    tc: false,        // launch assist / traction control
+    autoShift: false, // shift for me
     dugIn: 0,      // 0..1 how deep a hole the tires have dug
     slip: 0,
     grip: 1,       // 0..1 traction quality (for HUD / particles)
@@ -130,7 +136,13 @@ function stepTruck(t, dt, running) {
 
   // --- engine ---
   t.rpm = rpmFromWheel(t.wheelV, t.gear);
-  const engTorque = torqueCurve(t.rpm) * t.pedal;
+  // launch assist: traction control eases the throttle when the tires break loose,
+  // so just holding the gas gives a clean launch instead of bogging.
+  let pedalEff = t.pedal;
+  if (t.tc && t.slip > CFG.tcSlip) {
+    pedalEff *= Math.max(0.12, 1 - (t.slip - CFG.tcSlip) * CFG.tcGain);
+  }
+  const engTorque = torqueCurve(t.rpm) * pedalEff;
   const driveForce = engTorque * CFG.gears[t.gear] / CFG.tireR;   // force engine wants at contact patch
 
   // --- tire / mud ---
@@ -279,6 +291,7 @@ const G = {
   greenAt: 0,
   result: null,
   bestET: parseFloat(localStorage.getItem('mud_bestET')) || null,
+  assist: localStorage.getItem('mud_assist') !== '0',   // launch assist on by default
   newBest: false,
   flashMsg: '',
   flashTimer: 0,
@@ -294,7 +307,11 @@ function resetTrucks(skill) {
 
 function startRace() {
   parts.length = 0; splats.length = 0;
-  resetTrucks(0.62 + Math.random() * 0.26);
+  // assists on = you're learning, so the CPU eases up; assists off = "pro" CPU
+  const cpuSkill = G.assist ? (0.30 + Math.random() * 0.22) : (0.60 + Math.random() * 0.28);
+  resetTrucks(cpuSkill);
+  G.player.tc = G.assist;
+  G.player.autoShift = G.assist;
   G.state = STATE.STAGE;
   G.clock = 0;
   G.treeStep = -1;
@@ -369,6 +386,11 @@ function update(dt) {
       // record reaction times on first throttle after green
       if (G.player.throttleInput && G.player.rt == null && !G.player.foul) G.player.rt = G.sinceGreen;
       if (G.cpu.throttleInput && G.cpu.rt == null) G.cpu.rt = G.sinceGreen;
+
+      // auto-shift for the player when assists are on
+      if (G.player.autoShift && G.player.rpm > CFG.shiftRpm) upshift(G.player);
+      // coaching: warn a manual driver who's burying the throttle and bogging
+      if (!G.player.tc && G.player.dugIn > 0.22 && G.player.v < 11) setFlash('EASE OFF — YOU’RE BOGGING!', 0.4);
 
       runTruck(G.player, dt, true);
       runTruck(G.cpu, dt, true);
@@ -749,22 +771,14 @@ function drawHUD() {
   ctx.fillStyle = lead >= 0 ? '#9be8a2' : '#ff9a9a';
   ctx.fillText(lead >= 0 ? `+${lead.toFixed(0)} ft AHEAD` : `${lead.toFixed(0)} ft behind`, W * 0.5, hy + 74);
 
-  // shift light banner
-  if (p.rpm > CFG.shiftRpm && p.gear < CFG.gears.length - 1 && G.state === STATE.RACE) {
+  // shift light banner (only when you're shifting manually)
+  if (p.rpm > CFG.shiftRpm && p.gear < CFG.gears.length - 1 && G.state === STATE.RACE && !p.autoShift) {
     ctx.fillStyle = (Math.floor(G.clock * 12) % 2) ? '#ff3b30' : '#ffd000';
     ctx.font = '800 18px "Trebuchet MS"';
     ctx.fillText('▲ SHIFT', W * 0.5, hy - 12);
   }
 
   ctx.restore();
-
-  // best ET corner
-  if (G.bestET != null) {
-    ctx.fillStyle = 'rgba(255,255,255,0.55)';
-    ctx.font = '600 12px "Trebuchet MS"';
-    ctx.textAlign = 'left';
-    ctx.fillText('BEST ET: ' + G.bestET.toFixed(2) + 's', 14, 24);
-  }
 }
 
 function bar(x, y, w, h, frac, color, label) {
@@ -790,28 +804,45 @@ function drawCountdownMsg() {
 }
 
 function drawMenu() {
-  dim(0.55);
-  centerText('MUD DRAG', H * 0.30, 64, '#e8b923');
-  centerText('RACING', H * 0.30 + 56, 64, '#fff');
-  centerText('Feather the throttle — mash it and you bog down in the mud.', H * 0.30 + 104, 17, 'rgba(255,255,255,0.8)');
+  dim(0.62);
+  const s = Math.max(0.55, Math.min(1.05, H / 820));   // scale to fit short screens
 
-  const lines = [
-    'SPACE / GAS  —  throttle (hold)',
-    'SHIFT / ↑  —  shift up (watch the light)',
+  const items = [
+    { t: 'MUD DRAG', sz: 58, c: '#e8b923', gap: 56 },
+    { t: 'RACING', sz: 58, c: '#fff', gap: 50 },
+    G.assist
+      ? { t: 'Launch Assist is ON — just hold the gas off the green.', sz: 16, c: '#9be8a2', gap: 42 }
+      : { t: 'PRO MODE — feather the throttle or you’ll bog. Tougher CPU.', sz: 16, c: '#ffb38a', gap: 42 },
+  ];
+  const lines = G.assist ? [
+    'SPACE / GAS — hold the throttle down',
+    'Assist handles the wheelspin + shifting',
+    'Wait for the GREEN, then go!',
+  ] : [
+    'SPACE / GAS — throttle (feather it!)',
+    'SHIFT / ↑ — shift when the light flashes',
     'Wait for the GREEN, then launch clean.',
   ];
-  lines.forEach((l, i) => centerText(l, H * 0.52 + i * 26, 16, 'rgba(255,255,255,0.85)'));
+  lines.forEach((l) => items.push({ t: l, sz: 15, c: 'rgba(255,255,255,0.85)', gap: 25 }));
+  items.push({ t: (G.assist ? '✓ ASSIST: ON' : '○ ASSIST: OFF') + '   —   press  A  to toggle',
+    sz: 14, c: G.assist ? '#9be8a2' : 'rgba(255,255,255,0.7)', gap: 38 });
+  items.push({ t: 'TAP or PRESS SPACE to race', sz: 22, c: '#ffd000', gap: G.bestET != null ? 28 : 0, pulse: true });
+  if (G.bestET != null) items.push({ t: 'Best ET: ' + G.bestET.toFixed(2) + 's', sz: 14, c: 'rgba(255,255,255,0.6)', gap: 0 });
 
-  pulseText('TAP or PRESS SPACE to race', H * 0.74, 22, '#ffd000');
-  if (G.bestET != null) centerText('Best ET: ' + G.bestET.toFixed(2) + 's', H * 0.74 + 34, 15, 'rgba(255,255,255,0.6)');
+  const total = items.reduce((a, it) => a + it.gap, 0) * s;
+  let y = Math.max(64 * s, (H - total) / 2 + 36 * s);
+  for (const it of items) {
+    if (it.pulse) pulseText(it.t, y, it.sz * s, it.c);
+    else centerText(it.t, y, it.sz * s, it.c);
+    y += it.gap * s;
+  }
 }
 
 function drawResult() {
-  dim(0.74);
+  dim(0.78);
   const r = G.result, p = G.player, c = G.cpu;
+  const s = Math.max(0.6, Math.min(1.05, H / 760));
   const col = r.win ? '#23d13a' : (p.foul ? '#ff3b30' : '#ff7a3a');
-  centerText(r.outcome, H * 0.2, 56, col);
-  if (G.newBest) pulseText('★ NEW BEST ET! ★', H * 0.2 + 48, 22, '#ffd000');
 
   const rows = [
     ['Reaction', p.foul ? 'FOUL' : (p.rt != null ? p.rt.toFixed(3) + 's' : '—'),  c.rt != null ? c.rt.toFixed(3) + 's' : '—'],
@@ -819,22 +850,31 @@ function drawResult() {
     ['ET (300ft)', fmt(p.et, 's'), fmt(c.et, 's')],
     ['Trap', p.trap ? p.trap.toFixed(1) + ' mph' : '—', c.trap ? c.trap.toFixed(1) + ' mph' : '—'],
   ];
-  const tx = W * 0.5, top = H * 0.36, rh = 34;
-  ctx.textAlign = 'center'; ctx.font = '700 16px "Trebuchet MS"';
-  ctx.fillStyle = 'rgba(255,255,255,0.55)';
-  ctx.fillText('YOU', tx + 70, top - 14);
-  ctx.fillStyle = '#d23b3b';
-  ctx.fillText('CPU', tx + 200, top - 14);
-  rows.forEach((row, i) => {
-    const y = top + i * rh;
+
+  const titleGap = 52 * s, newBestGap = G.newBest ? 30 * s : 0, headGap = 30 * s, rowH = 30 * s;
+  const total = titleGap + newBestGap + headGap + rows.length * rowH + 56 * s;
+  let y = Math.max(56 * s, (H - total) / 2) + 38 * s;
+
+  centerText(r.outcome, y, 50 * s, col); y += titleGap;
+  if (G.newBest) { pulseText('★ NEW BEST ET! ★', y, 20 * s, '#ffd000'); y += newBestGap; }
+
+  const colW = Math.min(120 * s, W * 0.24);
+  const lblX = W * 0.5 - colW * 0.7, youX = W * 0.5 + colW * 0.45, cpuX = W * 0.5 + colW * 1.45;
+
+  ctx.textAlign = 'center'; ctx.font = `700 ${14 * s}px "Trebuchet MS"`;
+  ctx.fillStyle = 'rgba(255,255,255,0.55)'; ctx.fillText('YOU', youX, y);
+  ctx.fillStyle = '#e07a7a'; ctx.fillText('CPU', cpuX, y);
+  y += headGap;
+  rows.forEach((row) => {
     ctx.textAlign = 'right'; ctx.fillStyle = 'rgba(255,255,255,0.7)';
-    ctx.font = '600 16px "Trebuchet MS"'; ctx.fillText(row[0], tx - 30, y);
+    ctx.font = `600 ${15 * s}px "Trebuchet MS"`; ctx.fillText(row[0], lblX, y);
     ctx.textAlign = 'center'; ctx.fillStyle = '#fff';
-    ctx.font = '700 17px "Trebuchet MS"'; ctx.fillText(row[1], tx + 70, y);
-    ctx.fillStyle = 'rgba(255,255,255,0.85)'; ctx.fillText(row[2], tx + 200, y);
+    ctx.font = `700 ${16 * s}px "Trebuchet MS"`; ctx.fillText(row[1], youX, y);
+    ctx.fillStyle = 'rgba(255,255,255,0.85)'; ctx.fillText(row[2], cpuX, y);
+    y += rowH;
   });
 
-  pulseText('TAP or PRESS SPACE to run it again', H * 0.64, 20, '#ffd000');
+  pulseText('TAP or PRESS SPACE to run it again', y + 18 * s, 20 * s, '#ffd000');
 }
 
 // ---- text helpers ----
@@ -959,6 +999,7 @@ window.addEventListener('keydown', (e) => {
   else if (e.code === 'ArrowUp' || e.code === 'ShiftLeft' || e.code === 'ShiftRight' || e.key === 'Shift') { e.preventDefault(); doShift(); }
   else if (e.key === 'r' || e.key === 'R') { if (G.state !== STATE.MENU) startRace(); }
   else if (e.key === 'm' || e.key === 'M') { toggleMute(); }
+  else if (e.key === 'a' || e.key === 'A') { toggleAssist(); }
 });
 window.addEventListener('keyup', (e) => {
   if (e.code === 'Space') { e.preventDefault(); G.player.throttleInput = false; }
@@ -988,6 +1029,25 @@ btnShift.addEventListener('pointerdown', (e) => { e.preventDefault(); e.stopProp
 const btnMute = document.getElementById('btnMute');
 function toggleMute() { muted = !muted; btnMute.textContent = muted ? '🔇' : '🔊'; }
 btnMute.addEventListener('pointerdown', (e) => { e.preventDefault(); e.stopPropagation(); toggleMute(); });
+
+// launch-assist toggle
+const btnAssist = document.getElementById('btnAssist');
+function syncAssistBtn() {
+  if (!btnAssist) return;
+  btnAssist.textContent = G.assist ? '🅰 Assist: ON' : '🅰 Assist: OFF';
+  btnAssist.classList.toggle('off', !G.assist);
+}
+function toggleAssist() {
+  G.assist = !G.assist;
+  localStorage.setItem('mud_assist', G.assist ? '1' : '0');
+  G.player.tc = G.assist; G.player.autoShift = G.assist;   // apply live mid-run too
+  syncAssistBtn();
+  setFlash(G.assist ? 'ASSIST ON — just hold the gas' : 'ASSIST OFF — PRO MODE', 1.3);
+}
+if (btnAssist) {
+  btnAssist.addEventListener('pointerdown', (e) => { e.preventDefault(); e.stopPropagation(); toggleAssist(); });
+  syncAssistBtn();
+}
 
 // ---------------------------------------------------------------------------
 // Main loop (fixed timestep)

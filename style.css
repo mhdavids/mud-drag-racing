@@ -78,3 +78,26 @@ html, body {
   backdrop-filter: blur(4px);
 }
 .mute:hover { background: rgba(40,28,16,0.75); }
+
+/* ---- Assist toggle ---- */
+.assistbtn {
+  position: fixed;
+  top: max(12px, env(safe-area-inset-top));
+  left: max(12px, env(safe-area-inset-left));
+  z-index: 12;
+  height: 44px;
+  padding: 0 14px;
+  border-radius: 10px;
+  border: 1px solid rgba(120, 230, 150, 0.5);
+  background: rgba(20, 70, 40, 0.6);
+  font: 700 14px "Trebuchet MS", sans-serif;
+  color: #c8f7d4;
+  cursor: pointer;
+  backdrop-filter: blur(4px);
+}
+.assistbtn:hover { background: rgba(28, 96, 56, 0.8); }
+.assistbtn.off {
+  border-color: rgba(255, 170, 120, 0.5);
+  background: rgba(70, 40, 20, 0.6);
+  color: #ffcaa6;
+}
