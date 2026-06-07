@@ -1,0 +1,23 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
+  <meta name="theme-color" content="#2a1d12" />
+  <title>Mud Drag Racing</title>
+  <link rel="stylesheet" href="style.css" />
+</head>
+<body>
+  <canvas id="game"></canvas>
+
+  <!-- On-screen controls (shown on touch devices) -->
+  <div id="touch" class="touch hidden">
+    <button id="btnShift" class="tbtn shift" aria-label="Shift up">SHIFT</button>
+    <button id="btnThrottle" class="tbtn throttle" aria-label="Throttle">GAS</button>
+  </div>
+
+  <button id="btnMute" class="mute" aria-label="Toggle sound">🔊</button>
+
+  <script src="game.js" defer></script>
+</body>
+</html>
